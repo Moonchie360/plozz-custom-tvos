@@ -30,7 +30,7 @@ jobs:
       ipa_filename: ${{ steps.cooldown.outputs.ipa_filename }}
     steps:
       - name: Checkout builder repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Evaluate upstream release and 48h cooldown
         id: cooldown
@@ -50,12 +50,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout builder repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: builder
 
       - name: Checkout upstream Plozz release
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: brandomoore/Plozz
           ref: ${{ needs.check.outputs.upstream_tag }}
@@ -179,7 +179,7 @@ jobs:
           ls -lh "$PWD/dist/$IPA_FILENAME"
 
       - name: Publish unsigned IPA to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.check.outputs.custom_tag }}
           name: Plozz Custom tvOS (${{ needs.check.outputs.upstream_tag }})
