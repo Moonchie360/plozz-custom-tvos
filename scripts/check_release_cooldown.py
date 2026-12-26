@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check whether the latest upstream Plozz release has cleared the cooldown window."""
+"""Check whether the target upstream Plozz release is ready to build."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import urllib.request
 
 GITHUB_API_BASE = "https://api.github.com"
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "traits.json"
+LATEST_IPA_FILENAME = "Plozz-Custom-tvOS-latest.ipa"
 
 
 def github_get_json(url: str, token: str | None) -> tuple[int, object | None]:
@@ -56,6 +57,17 @@ def sanitize_tag_for_filename(tag: str) -> str:
     if not sanitized:
         raise ValueError(f"Tag {tag!r} produced an empty sanitized filename component")
     return sanitized
+
+
+def fetch_release_by_tag(upstream_repo: str, tag: str, token: str | None) -> dict:
+    encoded_tag = urllib.parse.quote(tag, safe="")
+    url = f"{GITHUB_API_BASE}/repos/{upstream_repo}/releases/tags/{encoded_tag}"
+    status, payload = github_get_json(url, token)
+    if status == 404 or not isinstance(payload, dict):
+        raise RuntimeError(
+            f"Requested upstream release tag {tag!r} was not found in {upstream_repo}"
+        )
+    return payload
 
 
 def find_latest_eligible_release(
@@ -124,6 +136,11 @@ def main() -> int:
         default=os.environ.get("GITHUB_REPOSITORY", ""),
         help="Target owner/repo to check for existing custom-<tag> releases (defaults to GITHUB_REPOSITORY)",
     )
+    parser.add_argument(
+        "--upstream-tag",
+        default=os.environ.get("UPSTREAM_TAG", ""),
+        help="Optional explicit upstream release tag to build or roll back to (bypasses 48h cooldown)",
+    )
     args = parser.parse_args()
 
     config = json.loads(args.config.read_text(encoding="utf-8"))
@@ -133,13 +150,21 @@ def main() -> int:
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or None
     force_build = os.environ.get("FORCE_BUILD", "false").strip().lower() == "true"
+    requested_tag = args.upstream_tag.strip()
 
-    latest = find_latest_eligible_release(upstream_repo, include_prereleases, token)
-    upstream_tag = str(latest["tag_name"])
+    if requested_tag:
+        selected = fetch_release_by_tag(upstream_repo, requested_tag, token)
+    else:
+        selected = find_latest_eligible_release(upstream_repo, include_prereleases, token)
+
+    upstream_tag = str(selected["tag_name"])
     custom_tag = f"custom-{upstream_tag}"
     safe_tag = sanitize_tag_for_filename(upstream_tag)
     ipa_filename = f"Plozz-Custom-tvOS-{safe_tag}.ipa"
-    published_at = parse_iso8601(str(latest["published_at"]))
+    published_raw = selected.get("published_at") or selected.get("created_at")
+    if not published_raw:
+        raise RuntimeError(f"Upstream release {upstream_tag!r} has no published_at timestamp")
+    published_at = parse_iso8601(str(published_raw))
     now = datetime.now(timezone.utc)
     age_hours = (now - published_at).total_seconds() / 3600.0
 
@@ -152,7 +177,7 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    cooldown_met = age_hours >= cooldown_hours
+    cooldown_met = bool(requested_tag) or (age_hours >= cooldown_hours)
     should_build = force_build or (not already_published and cooldown_met)
 
     outputs = {
@@ -160,13 +185,16 @@ def main() -> int:
         "upstream_tag": upstream_tag,
         "custom_tag": custom_tag,
         "ipa_filename": ipa_filename,
+        "latest_ipa_filename": LATEST_IPA_FILENAME,
     }
     write_github_outputs(outputs)
 
     print(f"Upstream repo:       {upstream_repo}")
-    print(f"Latest stable tag:   {upstream_tag}")
+    print(f"Selection mode:      {'explicit tag' if requested_tag else 'latest stable'}")
+    print(f"Selected tag:        {upstream_tag}")
     print(f"Custom release tag:  {custom_tag}")
     print(f"IPA filename:        {ipa_filename}")
+    print(f"Latest IPA alias:    {LATEST_IPA_FILENAME}")
     print(f"Published at (UTC):  {published_at.isoformat()}")
     print(f"Release age (hours): {age_hours:.2f} (cooldown: {cooldown_hours:.0f}h)")
     print(f"Already published:   {already_published}")

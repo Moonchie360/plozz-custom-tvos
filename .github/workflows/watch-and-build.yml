@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      upstream_tag:
+        description: "Optional brandomoore/Plozz release tag to build or roll back to (e.g. release/079.5)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -28,6 +33,7 @@ jobs:
       upstream_tag: ${{ steps.cooldown.outputs.upstream_tag }}
       custom_tag: ${{ steps.cooldown.outputs.custom_tag }}
       ipa_filename: ${{ steps.cooldown.outputs.ipa_filename }}
+      latest_ipa_filename: ${{ steps.cooldown.outputs.latest_ipa_filename }}
     steps:
       - name: Checkout builder repository
         uses: actions/checkout@v7
@@ -37,6 +43,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_build || 'false' }}
+          UPSTREAM_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.upstream_tag || '' }}
         run: python3 scripts/check_release_cooldown.py
 
   build:
@@ -95,6 +102,14 @@ jobs:
           echo "=== AetherEngine patch summary ==="
           git -C upstream/.build/custom-aether/AetherEngine diff --stat
 
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v6
+        with:
+          path: build/SourcePackages
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream/Package.swift', 'upstream/.build/custom-aether/AetherEngine/Package.swift', 'builder/config/traits.json') }}
+          restore-keys: |
+            spm-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Generate Xcode project
         working-directory: upstream
         env:
@@ -107,11 +122,59 @@ jobs:
           PLOZZ_TV_TOPSHELF_ENTITLEMENTS: "TopShelf/TopShelf.entitlements"
           PLOZZ_IOS_APP_ENTITLEMENTS: "App/PlozziOS/PlozziOS.entitlements"
           PLOZZ_WIDGET_ENTITLEMENTS: "Widgets/PlozzWidgets.entitlements"
+          OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+          OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+          TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
+          TMDB_PROXY_BASE_URL: ${{ secrets.TMDB_PROXY_BASE_URL }}
+          TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          WETRAKR_CLIENT_ID: ${{ secrets.WETRAKR_CLIENT_ID }}
+          MDBLIST_DEVICE_CLIENT_ID: ${{ secrets.MDBLIST_DEVICE_CLIENT_ID }}
+          MDBLIST_PKCE_CLIENT_ID: ${{ secrets.MDBLIST_PKCE_CLIENT_ID }}
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+          ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SHARED_SECRET: ${{ secrets.LASTFM_SHARED_SECRET }}
         run: |
           set -euo pipefail
-          if [ ! -e Config/Secrets.local.xcconfig ]; then
-            printf '// Empty local secrets for unsigned CI build.\n' > Config/Secrets.local.xcconfig
-          fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          keys = [
+              "OMDB_API_KEY",
+              "OPENSUBTITLES_API_KEY",
+              "TMDB_BEARER_TOKEN",
+              "TMDB_PROXY_BASE_URL",
+              "TVDB_API_KEY",
+              "TRAKT_CLIENT_ID",
+              "WETRAKR_CLIENT_ID",
+              "MDBLIST_DEVICE_CLIENT_ID",
+              "MDBLIST_PKCE_CLIENT_ID",
+              "MAL_CLIENT_ID",
+              "SIMKL_CLIENT_ID",
+              "ANILIST_CLIENT_ID",
+              "ANILIST_CLIENT_SECRET",
+              "LASTFM_API_KEY",
+              "LASTFM_SHARED_SECRET",
+          ]
+          lines = ["// Generated at CI build time from optional GitHub Secrets."]
+          configured = []
+          for key in keys:
+              val = os.environ.get(key, "").strip()
+              if val:
+                  # Xcode xcconfig treats `//` as a comment; escape it inside URLs.
+                  escaped = val.replace("//", "/$()/")
+                  lines.append(f"{key} = {escaped}")
+                  configured.append(key)
+          Path("Config/Secrets.local.xcconfig").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          if configured:
+              print("Configured optional integration keys:", ", ".join(configured))
+          else:
+              print("No optional integration secrets configured; building with keyless defaults.")
+          PY
           xcodegen generate
 
       - name: Archive unsigned tvOS app
@@ -140,6 +203,7 @@ jobs:
       - name: Verify traits and package unsigned IPA
         env:
           IPA_FILENAME: ${{ needs.check.outputs.ipa_filename }}
+          LATEST_IPA_FILENAME: ${{ needs.check.outputs.latest_ipa_filename }}
         run: |
           set -euo pipefail
           APP_SRC="$PWD/build/Plozz.xcarchive/Products/Applications/Plozz.app"
@@ -176,9 +240,11 @@ jobs:
           done
 
           DIST_IPA="$PWD/dist/$IPA_FILENAME"
+          LATEST_IPA="$PWD/dist/$LATEST_IPA_FILENAME"
           (cd "$PWD/build/ipa" && zip -r -y "$DIST_IPA" Payload)
           zip -T "$DIST_IPA"
-          ls -lh "$DIST_IPA"
+          cp "$DIST_IPA" "$LATEST_IPA"
+          ls -lh "$DIST_IPA" "$LATEST_IPA"
 
       - name: Publish unsigned IPA to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -187,9 +253,14 @@ jobs:
           name: Plozz Custom tvOS (${{ needs.check.outputs.upstream_tag }})
           make_latest: true
           fail_on_unmatched_files: true
-          files: dist/${{ needs.check.outputs.ipa_filename }}
+          files: |
+            dist/${{ needs.check.outputs.ipa_filename }}
+            dist/${{ needs.check.outputs.latest_ipa_filename }}
           body: |
             Automated unsigned tvOS build patched from [`brandomoore/Plozz@${{ needs.check.outputs.upstream_tag }}`](https://github.com/brandomoore/Plozz/releases/tag/${{ needs.check.outputs.upstream_tag }}).
+
+            ### Permanent `atvloadly` Download URL
+            `https://github.com/${{ github.repository }}/releases/latest/download/${{ needs.check.outputs.latest_ipa_filename }}`
 
             ### Applied Customizations
             - Enabled `AetherEngine` traits from `config/traits.json` (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DolbyVisionFelCurves`, `DolbyVisionStillReshaping`)
