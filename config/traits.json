@@ -1,0 +1,22 @@
+{
+  "upstream_repo": "brandomoore/Plozz",
+  "cooldown_hours": 48,
+  "include_prereleases": false,
+  "aether_traits": [
+    "TrueHDObjectAudio",
+    "DTSXObjectAudio",
+    "DolbyVisionFelCurves",
+    "DolbyVisionStillReshaping"
+  ],
+  "enable_dual_layer_fel": false,
+  "object_audio_layout": "9.1.6",
+  "strip_entitlements_for_free_apple_id": [
+    "com.apple.developer.icloud-container-identifiers",
+    "com.apple.developer.icloud-services",
+    "com.apple.developer.ubiquity-kvstore-identifier",
+    "com.apple.developer.ubiquity-container-identifiers",
+    "aps-environment",
+    "com.apple.developer.aps-environment",
+    "com.apple.developer.user-management"
+  ]
+}

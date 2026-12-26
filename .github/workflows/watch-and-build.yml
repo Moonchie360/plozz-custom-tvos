@@ -1,0 +1,195 @@
+name: Watch and Build Custom tvOS IPA
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "Force build even if within 48h cooldown or already published"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-and-build-tvos
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check upstream release cooldown
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      should_build: ${{ steps.cooldown.outputs.should_build }}
+      upstream_tag: ${{ steps.cooldown.outputs.upstream_tag }}
+      custom_tag: ${{ steps.cooldown.outputs.custom_tag }}
+      ipa_filename: ${{ steps.cooldown.outputs.ipa_filename }}
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Evaluate upstream release and 48h cooldown
+        id: cooldown
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_build || 'false' }}
+        run: python3 scripts/check_release_cooldown.py
+
+  build:
+    name: Build unsigned tvOS IPA (${{ needs.check.outputs.upstream_tag }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    # Plozz and its pinned AetherEngine fork require Xcode 27 (tvOS 27 SDK).
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout upstream Plozz release
+        uses: actions/checkout@v4
+        with:
+          repository: brandomoore/Plozz
+          ref: ${{ needs.check.outputs.upstream_tag }}
+          path: upstream
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Show Xcode toolchain
+        run: |
+          xcodebuild -version
+          xcrun swift --version
+
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+
+      - name: Clone pinned AetherEngine fork for Xcode trait forwarding
+        run: |
+          set -euo pipefail
+          PIN_JSON="$(python3 builder/scripts/patch_plozz.py upstream --print-aether-pin)"
+          AETHER_URL="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["url"])' "$PIN_JSON")"
+          AETHER_REV="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["revision"])' "$PIN_JSON")"
+          echo "Cloning $AETHER_URL at $AETHER_REV"
+          mkdir -p upstream/.build/custom-aether
+          git clone --no-checkout "$AETHER_URL" upstream/.build/custom-aether/AetherEngine
+          git -C upstream/.build/custom-aether/AetherEngine checkout --detach "$AETHER_REV"
+
+      - name: Patch upstream Plozz and AetherEngine
+        run: |
+          set -euo pipefail
+          python3 builder/scripts/patch_plozz.py upstream \
+            --config builder/config/traits.json \
+            --aether-dir upstream/.build/custom-aether/AetherEngine
+          # Remove stale Package.resolved so SwiftPM resolves LibTrueHD for TrueHDObjectAudio.
+          rm -f upstream/Package.resolved
+          echo "=== Upstream patch summary ==="
+          git -C upstream diff --stat
+          echo "=== AetherEngine patch summary ==="
+          git -C upstream/.build/custom-aether/AetherEngine diff --stat
+
+      - name: Generate Xcode project
+        working-directory: upstream
+        env:
+          PLOZZ_ID_SUFFIX: ""
+          PLOZZ_NAME_SUFFIX: ""
+          PLOZZ_PAIRING_SERVICE_TYPE: "_plozz-pair._tcp"
+          PLOZZ_URL_SCHEME: "plozz"
+          PLOZZ_MAC_NOTES_PATH: "App/Resources/ReleaseNotes.json"
+          PLOZZ_TV_APP_ENTITLEMENTS: "App/Resources/Plozz.entitlements"
+          PLOZZ_TV_TOPSHELF_ENTITLEMENTS: "TopShelf/TopShelf.entitlements"
+          PLOZZ_IOS_APP_ENTITLEMENTS: "App/PlozziOS/PlozziOS.entitlements"
+          PLOZZ_WIDGET_ENTITLEMENTS: "Widgets/PlozzWidgets.entitlements"
+        run: |
+          set -euo pipefail
+          if [ ! -e Config/Secrets.local.xcconfig ]; then
+            printf '// Empty local secrets for unsigned CI build.\n' > Config/Secrets.local.xcconfig
+          fi
+          xcodegen generate
+
+      - name: Archive unsigned tvOS app
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          MARKETING_VERSION="$(python3 -c 'import json,subprocess; print(json.loads(subprocess.check_output(["python3", "upstream/tools/release-notes.py", "identity"], text=True))["marketingVersion"])' 2>/dev/null || echo "1.0")"
+          BUILD_NUMBER="$(git -C upstream rev-list --count HEAD 2>/dev/null || echo "1")"
+          echo "Archiving with MARKETING_VERSION=${MARKETING_VERSION} CURRENT_PROJECT_VERSION=${BUILD_NUMBER}"
+          xcodebuild archive \
+            -project upstream/Plozz.xcodeproj \
+            -scheme Plozz \
+            -configuration Release \
+            -destination 'generic/platform=tvOS' \
+            -archivePath "$PWD/build/Plozz.xcarchive" \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            ARCHS=arm64 \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+
+      - name: Verify traits and package unsigned IPA
+        env:
+          IPA_FILENAME: ${{ needs.check.outputs.ipa_filename }}
+        run: |
+          set -euo pipefail
+          APP_SRC="$PWD/build/Plozz.xcarchive/Products/Applications/Plozz.app"
+          test -d "$APP_SRC"
+
+          mkdir -p "$PWD/build/ipa/Payload" "$PWD/dist"
+          APP_DST="$PWD/build/ipa/Payload/Plozz.app"
+          ditto "$APP_SRC" "$APP_DST"
+
+          # Verify AetherEngine is embedded and TrueHDObjectAudio (LibTrueHD) was linked.
+          AETHER_BIN="$APP_DST/Frameworks/AetherEngine.framework/AetherEngine"
+          test -f "$AETHER_BIN"
+          if python3 -c 'import json; c=json.load(open("builder/config/traits.json")); raise SystemExit(0 if "TrueHDObjectAudio" in c["aether_traits"] else 1)'; then
+            if ! strings "$AETHER_BIN" | grep -q "truehd_atmos_"; then
+              echo "ERROR: LibTrueHD symbols were not linked into AetherEngine.framework!" >&2
+              exit 1
+            fi
+            echo "Verified: LibTrueHD (TrueHDObjectAudio) symbols present in AetherEngine.framework"
+          fi
+
+          # Strip any residual signatures or provisioning profiles so atvloadly signs cleanly.
+          find "$APP_DST" -name "embedded.mobileprovision" -delete
+          find "$APP_DST" -type d -name "_CodeSignature" -exec rm -rf {} +
+          for bin in "$APP_DST/Plozz" "$AETHER_BIN"; do
+            if [ -f "$bin" ]; then
+              codesign --remove-signature "$bin" 2>/dev/null || true
+            fi
+          done
+          for ext in "$APP_DST"/PlugIns/*.appex; do
+            if [ -d "$ext" ]; then
+              ext_exec="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$ext/Info.plist")"
+              codesign --remove-signature "$ext/$ext_exec" 2>/dev/null || true
+            fi
+          done
+
+          (cd "$PWD/build/ipa" && zip -r -y "$PWD/dist/$IPA_FILENAME" Payload)
+          ls -lh "$PWD/dist/$IPA_FILENAME"
+
+      - name: Publish unsigned IPA to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check.outputs.custom_tag }}
+          name: Plozz Custom tvOS (${{ needs.check.outputs.upstream_tag }})
+          make_latest: true
+          files: dist/${{ needs.check.outputs.ipa_filename }}
+          body: |
+            Automated unsigned tvOS build patched from [`brandomoore/Plozz@${{ needs.check.outputs.upstream_tag }}`](https://github.com/brandomoore/Plozz/releases/tag/${{ needs.check.outputs.upstream_tag }}).
+
+            ### Applied Customizations
+            - Enabled `AetherEngine` traits from `config/traits.json` (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DolbyVisionFelCurves`, `DolbyVisionStillReshaping`)
+            - Kept `DualLayerDolbyVision` disabled to preserve native `AVPlayer`, PiP, subtitles, and Dolby MAT Atmos
+            - Unlocked non-beta Dolby Vision P7 FEL -> P8.1 curve folding and enabled 9.1.6 Dolby MAT object audio rendering (`TrueHD Atmos` / `DTS:X`)
+            - Stripped paid-only iCloud/CloudKit/Push/User-Management entitlements and guarded `CKContainer` fallbacks for free Apple ID sideloading (`atvloadly`)
