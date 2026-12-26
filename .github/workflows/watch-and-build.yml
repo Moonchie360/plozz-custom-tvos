@@ -175,8 +175,10 @@ jobs:
             fi
           done
 
-          (cd "$PWD/build/ipa" && zip -r -y "$PWD/dist/$IPA_FILENAME" Payload)
-          ls -lh "$PWD/dist/$IPA_FILENAME"
+          DIST_IPA="$PWD/dist/$IPA_FILENAME"
+          (cd "$PWD/build/ipa" && zip -r -y "$DIST_IPA" Payload)
+          zip -T "$DIST_IPA"
+          ls -lh "$DIST_IPA"
 
       - name: Publish unsigned IPA to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -184,6 +186,7 @@ jobs:
           tag_name: ${{ needs.check.outputs.custom_tag }}
           name: Plozz Custom tvOS (${{ needs.check.outputs.upstream_tag }})
           make_latest: true
+          fail_on_unmatched_files: true
           files: dist/${{ needs.check.outputs.ipa_filename }}
           body: |
             Automated unsigned tvOS build patched from [`brandomoore/Plozz@${{ needs.check.outputs.upstream_tag }}`](https://github.com/brandomoore/Plozz/releases/tag/${{ needs.check.outputs.upstream_tag }}).
