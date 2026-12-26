@@ -153,7 +153,7 @@ jobs:
           AETHER_BIN="$APP_DST/Frameworks/AetherEngine.framework/AetherEngine"
           test -f "$AETHER_BIN"
           if python3 -c 'import json; c=json.load(open("builder/config/traits.json")); raise SystemExit(0 if "TrueHDObjectAudio" in c["aether_traits"] else 1)'; then
-            if ! strings "$AETHER_BIN" | grep -q "truehd_atmos_"; then
+            if ! python3 -c 'import pathlib, sys; raise SystemExit(0 if b"truehd_atmos_" in pathlib.Path(sys.argv[1]).read_bytes() else 1)' "$AETHER_BIN"; then
               echo "ERROR: LibTrueHD symbols were not linked into AetherEngine.framework!" >&2
               exit 1
             fi
