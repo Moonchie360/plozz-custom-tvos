@@ -1,7 +1,7 @@
 {
   "upstream_repo": "brandomoore/Plozz",
-  "cooldown_hours": 48,
-  "include_prereleases": false,
+  "cooldown_hours": 24,
+  "include_prereleases": true,
   "aether_traits": [
     "TrueHDObjectAudio",
     "DTSXObjectAudio",

@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       force_build:
-        description: "Force build even if within 48h cooldown or already published"
+        description: "Force build even if within cooldown window or already published"
         type: boolean
         required: false
         default: false
       upstream_tag:
-        description: "Optional brandomoore/Plozz release tag to build or roll back to (e.g. release/079.5)"
+        description: "Optional brandomoore/Plozz release tag to build or roll back to (e.g. release/082)"
         type: string
         required: false
         default: ""
@@ -38,7 +38,7 @@ jobs:
       - name: Checkout builder repository
         uses: actions/checkout@v7
 
-      - name: Evaluate upstream release and 48h cooldown
+      - name: Evaluate upstream release and cooldown
         id: cooldown
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -139,7 +139,7 @@ def main() -> int:
     parser.add_argument(
         "--upstream-tag",
         default=os.environ.get("UPSTREAM_TAG", ""),
-        help="Optional explicit upstream release tag to build or roll back to (bypasses 48h cooldown)",
+        help="Optional explicit upstream release tag to build or roll back to (bypasses cooldown)",
     )
     args = parser.parse_args()
 
@@ -189,8 +189,13 @@ def main() -> int:
     }
     write_github_outputs(outputs)
 
+    selection_mode = (
+        "explicit tag"
+        if requested_tag
+        else ("latest release (incl. prereleases)" if include_prereleases else "latest stable")
+    )
     print(f"Upstream repo:       {upstream_repo}")
-    print(f"Selection mode:      {'explicit tag' if requested_tag else 'latest stable'}")
+    print(f"Selection mode:      {selection_mode}")
     print(f"Selected tag:        {upstream_tag}")
     print(f"Custom release tag:  {custom_tag}")
     print(f"IPA filename:        {ipa_filename}")
